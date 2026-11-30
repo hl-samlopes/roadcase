@@ -14,6 +14,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { hash } from "argon2";
 import pg from "pg";
 import { PrismaClient } from "../../src/generated/prisma/client.ts";
+import { loadEnvFileIfPresent } from "../../prisma/load-env.ts";
 import { addDefaultBandPositions, seed } from "../../prisma/seed/run.ts";
 import { appTimeZone, dateInZone } from "../../src/lib/checkouts/overdue.ts";
 import { placeholderTemplate } from "../../src/lib/contracts/placeholder.ts";
@@ -47,6 +48,7 @@ import {
  * returns the teardown that stops it.
  */
 export default async function globalSetup() {
+  loadEnvFileIfPresent();
   const url = new URL(E2E_DATABASE_URL);
   const databaseName = url.pathname.slice(1);
   if (!databaseName.endsWith("_e2e")) {
@@ -193,11 +195,8 @@ async function startWorker() {
   };
 }
 
-/** Creates or empties the e2e bucket; its branding/ prefix is public like in dev. */
+/** A client for the local MinIO that `npm run services:up` starts. */
 function s3Client() {
-  try {
-    process.loadEnvFile();
-  } catch {}
   return new S3Client({
     endpoint: process.env.S3_ENDPOINT ?? "http://localhost:9000",
     region: process.env.S3_REGION ?? "us-east-1",
@@ -209,6 +208,7 @@ function s3Client() {
   });
 }
 
+/** Creates or empties the e2e bucket; its branding/ prefix is public like in dev. */
 async function resetBucket() {
   const s3 = s3Client();
   const exists = await s3

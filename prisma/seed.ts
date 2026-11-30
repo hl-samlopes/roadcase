@@ -1,11 +1,10 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../src/generated/prisma/client.ts";
+import { loadEnvFileIfPresent } from "./load-env.ts";
 import { parseSeedEnv } from "./seed/env.ts";
 import { seed } from "./seed/run.ts";
 
-try {
-  process.loadEnvFile();
-} catch {}
+loadEnvFileIfPresent();
 
 const env = parseSeedEnv(process.env);
 const connectionString = process.env.DATABASE_URL;

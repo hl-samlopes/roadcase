@@ -1,10 +1,9 @@
 import { defineConfig } from "prisma/config";
+import { loadEnvFileIfPresent } from "./prisma/load-env.ts";
 
 // Prisma 7 no longer reads .env on its own; Node's built-in loader does it
-// without adding a dependency. A missing .env is fine (CI sets real env vars).
-try {
-  process.loadEnvFile();
-} catch {}
+// without adding a dependency.
+loadEnvFileIfPresent();
 
 export default defineConfig({
   schema: "prisma/schema.prisma",
