@@ -66,10 +66,12 @@ export function CameraScanButton({
     if (!Detector || !navigator.mediaDevices?.getUserMedia) return;
     let cancelled = false;
     Detector.getSupportedFormats()
-      .then((formats) => {
-        if (!cancelled) setSupported(FORMATS.every((format) => formats.includes(format)));
-      })
-      .catch(() => {});
+      .then((formats) => FORMATS.every((format) => formats.includes(format)))
+      // A browser that can't list its formats can't be trusted to read Code 128.
+      .catch(() => false)
+      .then((canRead) => {
+        if (!cancelled) setSupported(canRead);
+      });
     return () => {
       cancelled = true;
     };
@@ -119,7 +121,15 @@ export function CameraScanButton({
         const video = videoRef.current;
         if (video) {
           video.srcObject = media;
-          await video.play().catch(() => {});
+          try {
+            await video.play();
+          } catch (error) {
+            // Closing the dialog interrupts play() with an AbortError; anything else is a real failure.
+            if (!(error instanceof DOMException && error.name === "AbortError")) {
+              setError("The camera started but couldn't show video. Type the code instead.");
+            }
+            return;
+          }
         }
         void look();
       })
