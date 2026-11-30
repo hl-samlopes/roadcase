@@ -103,6 +103,7 @@ export async function checkInLines(
             description: entry.notes,
             reporterId: actorId,
             checkoutId: checkout.id,
+            createdAt: now,
           });
           tickets.push({ number: ticket.number, code: line.item.code, opened: true });
         } else {

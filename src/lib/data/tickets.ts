@@ -40,6 +40,12 @@ export async function createTicket(
     reporterId: string;
     /** Set when the item came back damaged from this check-out. */
     checkoutId?: string | null;
+    /**
+     * When it was opened. Pass the time the surrounding transaction uses for its
+     * other rows: the database default comes from a different clock, which can
+     * order a ticket and the entries around it wrongly.
+     */
+    createdAt?: Date;
   },
 ) {
   const organization = await tx.organization.update({
@@ -59,7 +65,15 @@ export async function createTicket(
       description: input.description,
       reporterId: input.reporterId,
       checkoutId: input.checkoutId ?? null,
-      events: { create: { type: "CREATED", actorId: input.reporterId, toStatus: "OPEN" } },
+      createdAt: input.createdAt,
+      events: {
+        create: {
+          type: "CREATED",
+          actorId: input.reporterId,
+          toStatus: "OPEN",
+          createdAt: input.createdAt,
+        },
+      },
     },
     select: { id: true, number: true, events: { select: { id: true } } },
   });
