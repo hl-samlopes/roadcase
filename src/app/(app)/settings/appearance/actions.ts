@@ -23,7 +23,8 @@ import {
   themeTokenNames,
   type ThemeTokens,
 } from "@/lib/theme/tokens";
-import { deleteObject, putObject } from "@/lib/storage";
+import { putObject } from "@/lib/storage";
+import { guardUpload, queueObjectDeletion } from "@/lib/storage-cleanup";
 
 const NOT_ALLOWED: FormState = { error: "Only organization admins can change the appearance." };
 
@@ -171,18 +172,23 @@ export async function uploadBrandingImageAction(
 
   // The branding/ prefix is publicly readable, because these show before sign-in.
   const key = `branding/${actor.organizationId}/${kind}-${randomUUID()}.${check.file.extension}`;
+  await guardUpload(actor.organizationId, key, "branding");
   await putObject(key, bytes, check.file.contentType);
-  const previous = await db.organizationBranding.findUnique({
-    where: { organizationId: actor.organizationId },
-    select: { [spec.field]: true },
+  await db.$transaction(async (tx) => {
+    const previous = await tx.organizationBranding.findUnique({
+      where: { organizationId: actor.organizationId },
+      select: { [spec.field]: true },
+    });
+    await tx.organizationBranding.upsert({
+      where: { organizationId: actor.organizationId },
+      create: { organizationId: actor.organizationId, [spec.field]: key, updatedById: actor.id },
+      update: { [spec.field]: key, updatedById: actor.id },
+    });
+    const old = previous?.[spec.field as keyof typeof previous];
+    if (typeof old === "string") {
+      await queueObjectDeletion(tx, actor.organizationId, old, "branding");
+    }
   });
-  await db.organizationBranding.upsert({
-    where: { organizationId: actor.organizationId },
-    create: { organizationId: actor.organizationId, [spec.field]: key, updatedById: actor.id },
-    update: { [spec.field]: key, updatedById: actor.id },
-  });
-  const old = previous?.[spec.field as keyof typeof previous];
-  if (typeof old === "string") await deleteObject(old).catch(() => {});
   refresh();
   return { success: `${spec.label} updated.` };
 }
@@ -200,11 +206,13 @@ export async function removeBrandingImageAction(
   });
   const key = branding?.[spec.field];
   if (!branding || !key) return {};
-  await db.organizationBranding.update({
-    where: { organizationId: actor.organizationId },
-    data: { [spec.field]: null, updatedById: actor.id },
+  await db.$transaction(async (tx) => {
+    await tx.organizationBranding.update({
+      where: { organizationId: actor.organizationId },
+      data: { [spec.field]: null, updatedById: actor.id },
+    });
+    await queueObjectDeletion(tx, actor.organizationId, key, "branding");
   });
-  await deleteObject(key).catch(() => {});
   refresh();
   return { success: `${spec.label} removed.` };
 }
@@ -219,16 +227,17 @@ export async function resetBrandingAction(
   const branding = await db.organizationBranding.findUnique({
     where: { organizationId: actor.organizationId },
   });
-  await db.organizationBranding.deleteMany({ where: { organizationId: actor.organizationId } });
-  await db.organizationBranding.create({
-    data: { organizationId: actor.organizationId, updatedById: actor.id },
-  });
-  if (branding) {
+  await db.$transaction(async (tx) => {
+    await tx.organizationBranding.deleteMany({ where: { organizationId: actor.organizationId } });
+    await tx.organizationBranding.create({
+      data: { organizationId: actor.organizationId, updatedById: actor.id },
+    });
+    if (!branding) return;
     for (const kind of brandingImageKinds) {
       const key = branding[brandingImages[kind].field];
-      if (key) await deleteObject(key).catch(() => {});
+      if (key) await queueObjectDeletion(tx, actor.organizationId, key, "branding");
     }
-  }
+  });
   refresh();
   return { success: "Appearance reset to the Roadcase defaults." };
 }

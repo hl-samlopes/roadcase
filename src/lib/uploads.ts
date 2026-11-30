@@ -2,6 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { checkUpload, cleanFileName, type DetectedFile } from "@/lib/files";
 import { putObject } from "@/lib/storage";
+import { guardUpload } from "@/lib/storage-cleanup";
 
 export interface CheckedUpload {
   ok: true;
@@ -30,9 +31,14 @@ export async function readUpload(
     : { ok: false, error: check.error };
 }
 
-/** Stores a checked upload under a random key and returns attachment fields. */
+/**
+ * Stores a checked upload under a random key and returns attachment fields.
+ * The caller saves the attachment row afterwards; if that never happens, the
+ * check queued here removes the file.
+ */
 export async function storeUpload(organizationId: string, upload: CheckedUpload) {
   const storageKey = `attachments/${organizationId}/${randomUUID()}.${upload.detected.extension}`;
+  await guardUpload(organizationId, storageKey, "attachment");
   await putObject(storageKey, upload.bytes, upload.detected.contentType);
   return {
     organizationId,

@@ -39,6 +39,13 @@ const recipient = z.union([
   z.object({ email: z.email(), name: z.string().max(200).optional() }),
 ]);
 
+/**
+ * Where a stored file is recorded once the change that adds it commits. The
+ * clean-up job checks the matching table before it deletes anything.
+ */
+export const objectReferences = ["attachment", "contractSignature", "branding"] as const;
+export type ObjectReference = (typeof objectReferences)[number];
+
 export const queues = {
   "email.send": {
     label: "Send email",
@@ -115,6 +122,20 @@ export const queues = {
     label: "Signed contract PDF",
     options: retry,
     payload: z.object({ organizationId: z.uuid(), contractId: z.uuid() }),
+  },
+  /**
+   * Deletes a stored file unless a row still points at it. Queued with the
+   * change that removes the file's row, or ahead of an upload as a delayed
+   * check that removes the file if the row never gets saved.
+   */
+  "storage.reap": {
+    label: "Remove stored file",
+    options: retry,
+    payload: z.object({
+      organizationId: z.uuid(),
+      storageKey: z.string().min(1).max(500),
+      reference: z.enum(objectReferences),
+    }),
   },
   /** Fails its first attempts on purpose; only registered when JOBS_TEST_QUEUE=1 (e2e tests). */
   "test.flaky": {

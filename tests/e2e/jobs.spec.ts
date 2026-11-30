@@ -3,6 +3,7 @@ import pg from "pg";
 import { PgBoss } from "pg-boss";
 import { accounts, E2E_ADMIN_EMAIL, E2E_DATABASE_URL, MAILPIT_URL } from "./fixtures.ts";
 import { signIn } from "./helpers.ts";
+import { objectExists, putTestObject, queryRows } from "./storage.ts";
 
 async function organizationId(slug: string) {
   const client = new pg.Client({ connectionString: E2E_DATABASE_URL });
@@ -100,4 +101,45 @@ test("an admin sends a branded test email through the worker", async ({ page }) 
 test("only organization admins can open Notifications", async ({ page }) => {
   await signIn(page, accounts.meadowRanchEditor);
   expect((await page.goto("/settings/notifications"))?.status()).toBe(404);
+});
+
+test("the clean-up job deletes a stored file only when no row points at it", async () => {
+  const [attachment] = await queryRows<{ organizationId: string; storageKey: string }>(
+    `select "organizationId", "storageKey" from "Attachment" order by "storageKey" limit 1`,
+  );
+  const { organizationId: orgId, storageKey: usedKey } = attachment;
+  const orphanKey = `attachments/${orgId}/00000000-0000-4000-8000-000000000001.txt`;
+  await putTestObject(orphanKey, "left behind by an upload whose row was never saved");
+  expect(await objectExists(orphanKey)).toBe(true);
+  expect(await objectExists(usedKey)).toBe(true);
+
+  const boss = new PgBoss({
+    connectionString: E2E_DATABASE_URL,
+    schema: "pgboss",
+    supervise: false,
+    schedule: false,
+  });
+  await boss.start();
+  try {
+    const reapsOrphan = await boss.send("storage.reap", {
+      organizationId: orgId,
+      storageKey: orphanKey,
+      reference: "attachment",
+    });
+    const reapsUsed = await boss.send("storage.reap", {
+      organizationId: orgId,
+      storageKey: usedKey,
+      reference: "attachment",
+    });
+    for (const id of [reapsOrphan!, reapsUsed!]) {
+      await expect
+        .poll(async () => (await boss.getJobById("storage.reap", id))?.state, { timeout: 30_000 })
+        .toBe("completed");
+    }
+  } finally {
+    await boss.stop({ graceful: false });
+  }
+
+  expect(await objectExists(orphanKey)).toBe(false);
+  expect(await objectExists(usedKey)).toBe(true);
 });

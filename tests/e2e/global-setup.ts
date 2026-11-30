@@ -8,7 +8,6 @@ import {
   ListObjectsV2Command,
   PutBucketPolicyCommand,
   PutObjectCommand,
-  S3Client,
 } from "@aws-sdk/client-s3";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { hash } from "argon2";
@@ -20,6 +19,7 @@ import { appTimeZone, dateInZone } from "../../src/lib/checkouts/overdue.ts";
 import { placeholderTemplate } from "../../src/lib/contracts/placeholder.ts";
 import { hashPortalToken } from "../../src/lib/portal/token.ts";
 import { startFakeGoogle } from "./fake-google.ts";
+import { s3Client } from "./storage.ts";
 import {
   accounts,
   appearanceOrganization,
@@ -193,19 +193,6 @@ async function startWorker() {
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 25_000))]);
     if (worker.exitCode === null) worker.kill("SIGKILL");
   };
-}
-
-/** A client for the local MinIO that `npm run services:up` starts. */
-function s3Client() {
-  return new S3Client({
-    endpoint: process.env.S3_ENDPOINT ?? "http://localhost:9000",
-    region: process.env.S3_REGION ?? "us-east-1",
-    forcePathStyle: true,
-    credentials: {
-      accessKeyId: process.env.S3_ACCESS_KEY_ID ?? "roadcase",
-      secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? "roadcase-dev-secret",
-    },
-  });
 }
 
 /** Creates or empties the e2e bucket; its branding/ prefix is public like in dev. */
@@ -898,7 +885,7 @@ async function loadPortalOrganization(prisma: PrismaClient) {
     [o.sm58PhotoId, sm58s[0].id],
     [o.hiddenPhotoId, parCan.id],
   ]) {
-    const storageKey = `items/${itemId}/${id}.png`;
+    const storageKey = `attachments/${organizationId}/${id}.png`;
     await s3.send(
       new PutObjectCommand({
         Bucket: E2E_BUCKET,

@@ -10,7 +10,8 @@ import {
 import { SIGNATURE_CONSENT, sha256Hex } from "@/lib/contracts/signing";
 import { db } from "@/lib/db";
 import { enqueue } from "@/lib/jobs/boss";
-import { deleteObject, putObject } from "@/lib/storage";
+import { putObject } from "@/lib/storage";
+import { guardUpload } from "@/lib/storage-cleanup";
 import { checkoutMergeValues, latestTemplateVersion } from "./contracts";
 
 /** The check-out's current (not voided) contract, with its signatures. */
@@ -144,6 +145,7 @@ export async function recordSignature(
   input: SignatureInput,
 ): Promise<{ error: string | null; complete: boolean }> {
   const imageKey = `signatures/${organizationId}/${contractId}/${input.role.toLowerCase()}-${randomUUID()}.png`;
+  await guardUpload(organizationId, imageKey, "contractSignature");
   await putObject(imageKey, input.image, "image/png");
 
   try {
@@ -194,8 +196,7 @@ export async function recordSignature(
       return { error: null, complete: true };
     });
   } catch (error) {
-    // Nothing references the image if the row wasn't written.
-    await deleteObject(imageKey).catch(() => {});
+    // The image is left for the orphan check queued above to remove.
     if (error instanceof SignatureRefused) return { error: error.message, complete: false };
     throw error;
   }

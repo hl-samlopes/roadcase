@@ -67,16 +67,18 @@ export function jobIdFor(queue: string, key: string): string {
  *   only if the transaction commits.
  * - `key`: a job with the same queue and key is queued only once, so a retried
  *   fan-out job doesn't queue duplicates. Returns null when it already exists.
+ * - `startAfterSeconds`: holds the job back for that long.
  */
 export async function enqueue<Q extends QueueName>(
   queue: Q,
   payload: QueuePayload<Q>,
-  options: { tx?: PrismaTransactionLike; key?: string } = {},
+  options: { tx?: PrismaTransactionLike; key?: string; startAfterSeconds?: number } = {},
 ): Promise<string | null> {
   const data = queues[queue].payload.parse(payload);
   const boss = await sender();
   const id = await boss.send(queue, data, {
     ...(options.key ? { id: jobIdFor(queue, options.key) } : {}),
+    ...(options.startAfterSeconds ? { startAfter: options.startAfterSeconds } : {}),
     ...(options.tx ? { db: fromPrisma(options.tx) } : {}),
   });
   if (!id && !options.key) throw new Error(`Job was not queued on ${queue}`);

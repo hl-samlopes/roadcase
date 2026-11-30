@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { accounts, BULK_ITEM_COUNT, items, serialField } from "./fixtures.ts";
 import { signIn } from "./helpers.ts";
+import { objectExists, queryRows } from "./storage.ts";
 
 const files = "tests/e2e/files";
 
@@ -57,8 +58,16 @@ test("an editor adds an item with a photo and custom field, then finds it by sca
   await page.getByLabel("Add a photo or document").setInputFiles(`${files}/manual.pdf`);
   await page.getByRole("button", { name: "Upload" }).click();
   await expect(page.getByRole("link", { name: "manual.pdf" })).toBeVisible();
+  const itemId = page.url().split("/").pop()!;
+  const [{ storageKey }] = await queryRows<{ storageKey: string }>(
+    `select "storageKey" from "Attachment" where "itemId" = $1 and "fileName" = 'manual.pdf'`,
+    [itemId],
+  );
+  expect(await objectExists(storageKey)).toBe(true);
   await page.getByRole("button", { name: "Delete manual.pdf" }).click();
   await expect(page.getByRole("link", { name: "manual.pdf" })).toHaveCount(0);
+  // The worker removes the stored file from the job queued with the delete.
+  await expect.poll(() => objectExists(storageKey), { timeout: 30_000 }).toBe(false);
 });
 
 test("an editor edits an item; a viewer can see it but not edit it", async ({ browser }) => {

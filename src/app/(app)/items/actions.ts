@@ -16,7 +16,7 @@ import { db } from "@/lib/db";
 import { formObject, invalid, type FormState } from "@/lib/forms/state";
 import { parseCustomFieldInput } from "@/lib/items/custom-fields";
 import { createTicket, findOpenTicket, openTicketStatuses } from "@/lib/data/tickets";
-import { deleteObject } from "@/lib/storage";
+import { queueObjectDeletion } from "@/lib/storage-cleanup";
 import { readUpload, storeUpload } from "@/lib/uploads";
 
 const NOT_ALLOWED: FormState = { error: "You don't have permission to do that." };
@@ -118,50 +118,44 @@ export async function createItemAction(_state: FormState, formData: FormData): P
   if (photo && !photo.ok) return { error: PLEASE_FIX, fieldErrors: { photo: [photo.error] } };
   const stored = photo?.ok ? await storeUpload(actor.organizationId, photo) : null;
 
-  let itemId: string;
-  try {
-    itemId = await db.$transaction(async (tx) => {
-      // Issue the next code for the campus, e.g. HNE-000124.
-      const campus = await tx.campus.update({
-        where: { id: home.scope.campusId },
-        data: { itemSequence: { increment: 1 } },
-        select: { code: true, itemSequence: true },
-      });
-      const item = await tx.item.create({
-        data: {
-          ...itemData(input),
-          customFields: customFields as Prisma.InputJsonValue,
-          code: `${campus.code}-${String(campus.itemSequence).padStart(6, "0")}`,
-          organizationId: actor.organizationId,
-          campusId: home.scope.campusId,
-          locationId: home.scope.locationId,
-          departmentId: home.scope.departmentId,
-          createdById: actor.id,
-          updatedById: actor.id,
-        },
+  const itemId = await db.$transaction(async (tx) => {
+    // Issue the next code for the campus, e.g. HNE-000124.
+    const campus = await tx.campus.update({
+      where: { id: home.scope.campusId },
+      data: { itemSequence: { increment: 1 } },
+      select: { code: true, itemSequence: true },
+    });
+    const item = await tx.item.create({
+      data: {
+        ...itemData(input),
+        customFields: customFields as Prisma.InputJsonValue,
+        code: `${campus.code}-${String(campus.itemSequence).padStart(6, "0")}`,
+        organizationId: actor.organizationId,
+        campusId: home.scope.campusId,
+        locationId: home.scope.locationId,
+        departmentId: home.scope.departmentId,
+        createdById: actor.id,
+        updatedById: actor.id,
+      },
+      select: { id: true },
+    });
+    if (stored) {
+      const attachment = await tx.attachment.create({
+        data: { ...stored, itemId: item.id, uploadedById: actor.id },
         select: { id: true },
       });
-      if (stored) {
-        const attachment = await tx.attachment.create({
-          data: { ...stored, itemId: item.id, uploadedById: actor.id },
-          select: { id: true },
-        });
-        await tx.item.update({ where: { id: item.id }, data: { primaryPhotoId: attachment.id } });
-      }
-      if (condition.startsRepairTicket) {
-        await createTicket(tx, {
-          item: { id: item.id, ...home.scope },
-          title: `${condition.label}: reported when the item was added`,
-          description: null,
-          reporterId: actor.id,
-        });
-      }
-      return item.id;
-    });
-  } catch (error) {
-    if (stored) await deleteObject(stored.storageKey).catch(() => {});
-    throw error;
-  }
+      await tx.item.update({ where: { id: item.id }, data: { primaryPhotoId: attachment.id } });
+    }
+    if (condition.startsRepairTicket) {
+      await createTicket(tx, {
+        item: { id: item.id, ...home.scope },
+        title: `${condition.label}: reported when the item was added`,
+        description: null,
+        reporterId: actor.id,
+      });
+    }
+    return item.id;
+  });
 
   revalidatePath("/items");
   redirect(`/items/${itemId}?created=1`);
@@ -261,21 +255,16 @@ export async function uploadAttachmentAction(
   if (!upload.ok) return { error: PLEASE_FIX, fieldErrors: { file: [upload.error] } };
 
   const stored = await storeUpload(actor.organizationId, upload);
-  try {
-    await db.$transaction(async (tx) => {
-      const attachment = await tx.attachment.create({
-        data: { ...stored, itemId: item.id, uploadedById: actor.id },
-        select: { id: true },
-      });
-      // The first photo becomes the item's main photo.
-      if (stored.kind === "PHOTO" && !item.primaryPhotoId) {
-        await tx.item.update({ where: { id: item.id }, data: { primaryPhotoId: attachment.id } });
-      }
+  await db.$transaction(async (tx) => {
+    const attachment = await tx.attachment.create({
+      data: { ...stored, itemId: item.id, uploadedById: actor.id },
+      select: { id: true },
     });
-  } catch (error) {
-    await deleteObject(stored.storageKey).catch(() => {});
-    throw error;
-  }
+    // The first photo becomes the item's main photo.
+    if (stored.kind === "PHOTO" && !item.primaryPhotoId) {
+      await tx.item.update({ where: { id: item.id }, data: { primaryPhotoId: attachment.id } });
+    }
+  });
   revalidatePath(`/items/${item.id}`);
   return { success: `Uploaded ${upload.fileName}.` };
 }
@@ -294,8 +283,10 @@ export async function deleteAttachmentAction(
   if (!item || !attachment) return NOT_ALLOWED;
 
   // Deleting clears the item's main photo through the foreign key (SET NULL).
-  await db.attachment.delete({ where: { id: attachment.id } });
-  await deleteObject(attachment.storageKey).catch(() => {});
+  await db.$transaction(async (tx) => {
+    await tx.attachment.delete({ where: { id: attachment.id } });
+    await queueObjectDeletion(tx, actor.organizationId, attachment.storageKey, "attachment");
+  });
   revalidatePath(`/items/${item.id}`);
   return { success: `Deleted ${attachment.fileName}.` };
 }
@@ -354,33 +345,28 @@ export async function logServiceAction(
     return { error: PLEASE_FIX, fieldErrors: { file: [upload.error] } };
   }
   const stored = upload ? await storeUpload(actor.organizationId, upload) : null;
-  try {
-    await db.$transaction(async (tx) => {
-      const log = await tx.serviceLog.create({
-        data: {
-          organizationId: item.organizationId,
-          campusId: item.campusId,
-          locationId: item.locationId,
-          departmentId: item.departmentId,
-          itemId: item.id,
-          serviceDate: new Date(`${parsed.data.serviceDate}T00:00:00Z`),
-          serviceType: parsed.data.serviceType,
-          cost: parsed.data.cost,
-          notes: parsed.data.notes,
-          createdById: actor.id,
-        },
-        select: { id: true },
-      });
-      if (stored) {
-        await tx.attachment.create({
-          data: { ...stored, serviceLogId: log.id, uploadedById: actor.id },
-        });
-      }
+  await db.$transaction(async (tx) => {
+    const log = await tx.serviceLog.create({
+      data: {
+        organizationId: item.organizationId,
+        campusId: item.campusId,
+        locationId: item.locationId,
+        departmentId: item.departmentId,
+        itemId: item.id,
+        serviceDate: new Date(`${parsed.data.serviceDate}T00:00:00Z`),
+        serviceType: parsed.data.serviceType,
+        cost: parsed.data.cost,
+        notes: parsed.data.notes,
+        createdById: actor.id,
+      },
+      select: { id: true },
     });
-  } catch (error) {
-    if (stored) await deleteObject(stored.storageKey).catch(() => {});
-    throw error;
-  }
+    if (stored) {
+      await tx.attachment.create({
+        data: { ...stored, serviceLogId: log.id, uploadedById: actor.id },
+      });
+    }
+  });
   revalidatePath(`/items/${item.id}`);
   revalidatePath("/service-log");
   return { success: `Logged ${parsed.data.serviceType}.` };
@@ -404,12 +390,17 @@ export async function deleteItemAction(
       error: "This item has history, so it can't be deleted. Change its condition instead.",
     };
   }
-  const files = await db.attachment.findMany({
-    where: { itemId: item.id },
-    select: { storageKey: true },
+  await db.$transaction(async (tx) => {
+    // The item's attachments go with it; their files are removed by the queued jobs.
+    const files = await tx.attachment.findMany({
+      where: { itemId: item.id },
+      select: { storageKey: true },
+    });
+    await tx.item.delete({ where: { id: item.id } });
+    for (const file of files) {
+      await queueObjectDeletion(tx, actor.organizationId, file.storageKey, "attachment");
+    }
   });
-  await db.item.delete({ where: { id: item.id } });
-  await Promise.all(files.map((file) => deleteObject(file.storageKey).catch(() => {})));
   revalidatePath("/items");
   redirect(`/items?deleted=${encodeURIComponent(`${item.code} ${item.name}`)}`);
 }

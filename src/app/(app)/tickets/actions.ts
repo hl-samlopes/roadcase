@@ -24,7 +24,6 @@ import { db } from "@/lib/db";
 import { formObject, invalid, type FormState } from "@/lib/forms/state";
 import { ticketStatusLabels } from "@/lib/labels";
 import { queueTicketNotice } from "@/lib/notifications/queue";
-import { deleteObject } from "@/lib/storage";
 import { readUpload, storeUpload } from "@/lib/uploads";
 
 const NOT_ALLOWED: FormState = { error: "You don't have permission to do that." };
@@ -57,15 +56,6 @@ async function optionalUpload(
   return { ok: true, stored: await storeUpload(actor.organizationId, upload) };
 }
 
-async function withCleanup<T>(storageKey: string | undefined, run: () => Promise<T>) {
-  try {
-    return await run();
-  } catch (error) {
-    if (storageKey) await deleteObject(storageKey).catch(() => {});
-    throw error;
-  }
-}
-
 const reportSchema = z.object({
   title: z.string().trim().min(1, "Describe the problem in a few words.").max(200),
   description: z
@@ -90,31 +80,29 @@ export async function submitTicketAction(
   if (!upload.ok) return upload.state;
   const { stored } = upload;
 
-  const ticket = await withCleanup(stored?.storageKey, () =>
-    db.$transaction(async (tx) => {
-      const created = await createTicket(tx, {
-        item,
-        title: parsed.data.title,
-        description: parsed.data.description,
-        reporterId: actor.id,
+  const ticket = await db.$transaction(async (tx) => {
+    const created = await createTicket(tx, {
+      item,
+      title: parsed.data.title,
+      description: parsed.data.description,
+      reporterId: actor.id,
+    });
+    if (stored) {
+      const attachment = await tx.attachment.create({
+        data: { ...stored, ticketId: created.id, uploadedById: actor.id },
+        select: { id: true },
       });
-      if (stored) {
-        const attachment = await tx.attachment.create({
-          data: { ...stored, ticketId: created.id, uploadedById: actor.id },
-          select: { id: true },
-        });
-        await tx.ticketEvent.create({
-          data: {
-            ticketId: created.id,
-            actorId: actor.id,
-            type: "ATTACHMENT_ADDED",
-            attachmentId: attachment.id,
-          },
-        });
-      }
-      return created;
-    }),
-  );
+      await tx.ticketEvent.create({
+        data: {
+          ticketId: created.id,
+          actorId: actor.id,
+          type: "ATTACHMENT_ADDED",
+          attachmentId: attachment.id,
+        },
+      });
+    }
+    return created;
+  });
   revalidatePath("/tickets");
   revalidatePath(`/items/${item.id}`);
   redirect(`/tickets/${ticket.id}?created=1`);
@@ -144,37 +132,35 @@ export async function commentAction(
     return { error: PLEASE_FIX, fieldErrors: { body: ["Write a comment or attach a file."] } };
   }
 
-  await withCleanup(stored?.storageKey, () =>
-    db.$transaction(async (tx) => {
-      const attachment = stored
-        ? await tx.attachment.create({
-            data: { ...stored, ticketId: ticket.id, uploadedById: actor.id },
-            select: { id: true },
-          })
-        : null;
-      const event = await tx.ticketEvent.create({
-        data: {
-          ticketId: ticket.id,
-          actorId: actor.id,
-          type: body.data ? "COMMENT" : "ATTACHMENT_ADDED",
-          body: body.data || null,
-          attachmentId: attachment?.id,
-        },
-        select: { id: true },
+  await db.$transaction(async (tx) => {
+    const attachment = stored
+      ? await tx.attachment.create({
+          data: { ...stored, ticketId: ticket.id, uploadedById: actor.id },
+          select: { id: true },
+        })
+      : null;
+    const event = await tx.ticketEvent.create({
+      data: {
+        ticketId: ticket.id,
+        actorId: actor.id,
+        type: body.data ? "COMMENT" : "ATTACHMENT_ADDED",
+        body: body.data || null,
+        attachmentId: attachment?.id,
+      },
+      select: { id: true },
+    });
+    await tx.serviceTicket.update({ where: { id: ticket.id }, data: { updatedAt: new Date() } });
+    // A file on its own isn't emailed about; attachment contents never are.
+    if (body.data) {
+      await queueTicketNotice(tx, {
+        organizationId: ticket.organizationId,
+        ticketId: ticket.id,
+        eventId: event.id,
+        notice: "comment",
+        actorId: actor.id,
       });
-      await tx.serviceTicket.update({ where: { id: ticket.id }, data: { updatedAt: new Date() } });
-      // A file on its own isn't emailed about; attachment contents never are.
-      if (body.data) {
-        await queueTicketNotice(tx, {
-          organizationId: ticket.organizationId,
-          ticketId: ticket.id,
-          eventId: event.id,
-          notice: "comment",
-          actorId: actor.id,
-        });
-      }
-    }),
-  );
+    }
+  });
   refresh(ticket);
   return { success: body.data ? "Comment added." : "File added." };
 }
@@ -416,59 +402,57 @@ export async function completeTicketAction(
   if (!upload.ok) return upload.state;
   const { stored } = upload;
 
-  await withCleanup(stored?.storageKey, () =>
-    db.$transaction(async (tx) => {
-      await tx.serviceTicket.update({
-        where: { id: ticket.id },
-        data: { status: "COMPLETED", completedAt: new Date() },
-      });
-      const log = await tx.serviceLog.create({
-        data: {
-          organizationId: ticket.organizationId,
-          campusId: ticket.campusId,
-          locationId: ticket.locationId,
-          departmentId: ticket.departmentId,
-          itemId: ticket.item.id,
-          ticketId: ticket.id,
-          serviceDate: new Date(`${input.serviceDate}T00:00:00Z`),
-          serviceType: input.serviceType,
-          cost: input.cost,
-          notes: input.notes,
-          createdById: actor.id,
-        },
-        select: { id: true },
-      });
-      if (stored) {
-        await tx.attachment.create({
-          data: { ...stored, serviceLogId: log.id, uploadedById: actor.id },
-        });
-      }
-      const event = await tx.ticketEvent.create({
-        data: {
-          ticketId: ticket.id,
-          actorId: actor.id,
-          type: "STATUS_CHANGED",
-          fromStatus: ticket.status,
-          toStatus: "COMPLETED",
-          body: `Completed: ${input.serviceType}${input.cost ? `, $${input.cost}` : ""}. Service log recorded.`,
-        },
-        select: { id: true },
-      });
-      await queueTicketNotice(tx, {
+  await db.$transaction(async (tx) => {
+    await tx.serviceTicket.update({
+      where: { id: ticket.id },
+      data: { status: "COMPLETED", completedAt: new Date() },
+    });
+    const log = await tx.serviceLog.create({
+      data: {
         organizationId: ticket.organizationId,
+        campusId: ticket.campusId,
+        locationId: ticket.locationId,
+        departmentId: ticket.departmentId,
+        itemId: ticket.item.id,
         ticketId: ticket.id,
-        eventId: event.id,
-        notice: "completed",
-        actorId: actor.id,
+        serviceDate: new Date(`${input.serviceDate}T00:00:00Z`),
+        serviceType: input.serviceType,
+        cost: input.cost,
+        notes: input.notes,
+        createdById: actor.id,
+      },
+      select: { id: true },
+    });
+    if (stored) {
+      await tx.attachment.create({
+        data: { ...stored, serviceLogId: log.id, uploadedById: actor.id },
       });
-      if (conditionId && conditionId !== ticket.item.conditionId) {
-        await tx.item.update({
-          where: { id: ticket.item.id },
-          data: { conditionId, updatedById: actor.id },
-        });
-      }
-    }),
-  );
+    }
+    const event = await tx.ticketEvent.create({
+      data: {
+        ticketId: ticket.id,
+        actorId: actor.id,
+        type: "STATUS_CHANGED",
+        fromStatus: ticket.status,
+        toStatus: "COMPLETED",
+        body: `Completed: ${input.serviceType}${input.cost ? `, $${input.cost}` : ""}. Service log recorded.`,
+      },
+      select: { id: true },
+    });
+    await queueTicketNotice(tx, {
+      organizationId: ticket.organizationId,
+      ticketId: ticket.id,
+      eventId: event.id,
+      notice: "completed",
+      actorId: actor.id,
+    });
+    if (conditionId && conditionId !== ticket.item.conditionId) {
+      await tx.item.update({
+        where: { id: ticket.item.id },
+        data: { conditionId, updatedById: actor.id },
+      });
+    }
+  });
   refresh(ticket);
   return { success: "Ticket completed and service log recorded." };
 }

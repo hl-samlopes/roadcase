@@ -1,6 +1,6 @@
 /**
  * Background worker: processes queued jobs (email, ticket notifications,
- * Slack and signed contract PDFs) on the app's database. Run with `npm run worker` next to the
+ * Slack, signed contract PDFs and stored-file clean-up) on the app's database. Run with `npm run worker` next to the
  * web app; any number of workers can run at once.
  */
 import { generateContractPdf } from "@/lib/contracts/pdf-job";
@@ -15,6 +15,7 @@ import { fanOutTicketNotice, postSlackJob } from "@/lib/notifications/jobs";
 import { fanOutRequestNotice } from "@/lib/portal/notify";
 import { fanOutBandNotice } from "@/lib/band/notify";
 import { generateInputListPdf } from "@/lib/band/pdf-job";
+import { reapObject } from "@/lib/storage-cleanup";
 
 const handlers: { [Q in QueueName]?: JobHandler<Q> } = {
   "email.send": (data) => sendEmail(data),
@@ -24,6 +25,7 @@ const handlers: { [Q in QueueName]?: JobHandler<Q> } = {
   "request.notify": (data) => fanOutRequestNotice(data),
   "band.notify": (data) => fanOutBandNotice(data),
   "inputlist.pdf": (data) => generateInputListPdf(data),
+  "storage.reap": (data) => reapObject(data),
 };
 
 // e2e tests check retries and the failure log with a job that fails on purpose.
