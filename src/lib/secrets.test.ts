@@ -1,9 +1,10 @@
-import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { decryptSecret, encryptSecret, SecretsKeyError, secretsConfigured } from "./secrets";
 
-const keyA = randomBytes(32).toString("base64");
-const keyB = randomBytes(32).toString("base64");
+// 32 bytes of 0x01 and of 0x02, and 16 bytes of 0x03 (too short to be a key), as base64.
+const keyA = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+const keyB = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
+const sixteenByteKey = "AwMDAwMDAwMDAwMDAwMDAw==";
 const url = "https://hooks.slack.com/services/T000/B000/abcdefghijklmnop";
 
 describe("secrets", () => {
@@ -30,7 +31,7 @@ describe("secrets", () => {
   it("requires a 32-byte key", () => {
     expect(secretsConfigured(keyA)).toBe(true);
     expect(secretsConfigured(undefined)).toBe(false);
-    expect(secretsConfigured(randomBytes(16).toString("base64"))).toBe(false);
+    expect(secretsConfigured(sixteenByteKey)).toBe(false);
     expect(() => encryptSecret(url, "short")).toThrow(SecretsKeyError);
   });
 });

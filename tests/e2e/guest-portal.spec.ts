@@ -2,8 +2,14 @@ import { expect, test, type Page } from "@playwright/test";
 import { accounts, MAILPIT_URL } from "./fixtures.ts";
 import { signIn } from "./helpers.ts";
 
-// Unique per run, so reruns against the same Mailpit never see old mail.
-const run = Date.now().toString(36);
+const portalEmail = "portal-youth-band@example.com";
+
+// Mailpit keeps mail between runs (the database is rebuilt, Mailpit is not), so
+// clear this recipient's old mail before the test that waits for a new message.
+test.beforeAll(async () => {
+  const query = encodeURIComponent(`to:${portalEmail}`);
+  await fetch(`${MAILPIT_URL}/api/v1/search?query=${query}`, { method: "DELETE" });
+});
 
 type Message = { ID: string; Subject: string };
 
@@ -47,8 +53,8 @@ test("staff send a portal link, the group opens it without an account, and old l
   page,
   browser,
 }) => {
-  const name = `Youth band ${run}`;
-  const email = `portal-${run}@example.com`;
+  const name = "Portal link youth band";
+  const email = portalEmail;
   await signIn(page, accounts.admin);
   await createGroup(page, name, email, 3, 5);
   await expect(page.getByText("No link yet")).toBeVisible();
@@ -98,7 +104,7 @@ test("archiving a group turns its link off, and past groups can't get new links"
   browser,
 }) => {
   await signIn(page, accounts.admin);
-  await createGroup(page, `Retreat ${run}`, `retreat-${run}@example.com`, 1, 2);
+  await createGroup(page, "Archive test retreat", "archive-retreat@example.com", 1, 2);
   await page.getByRole("button", { name: "Make a new link to copy" }).click();
   const link = new URL(await page.getByLabel("Portal link").inputValue()).pathname;
   await page.getByRole("button", { name: "Archive this group" }).click();
@@ -110,17 +116,17 @@ test("archiving a group turns its link off, and past groups can't get new links"
   await guest.close();
 
   // Left 30 days ago: a new link would already be expired.
-  await createGroup(page, `Spring camp ${run}`, `spring-${run}@example.com`, -32, -30);
+  await createGroup(page, "Past dates spring camp", "past-spring-camp@example.com", -32, -30);
   await page.getByRole("button", { name: "Make a new link to copy" }).click();
   await expect(page.getByText(/dates have passed/)).toBeVisible();
   await page.goto("/guests?view=past");
-  await expect(page.getByRole("link", { name: `Spring camp ${run}` })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Past dates spring camp" })).toBeVisible();
 });
 
 test("a check-out made from a group starts with its details and links back", async ({ page }) => {
-  const name = `Worship team ${run}`;
+  const name = "Check-out test worship team";
   await signIn(page, accounts.admin);
-  await createGroup(page, name, `worship-${run}@example.com`, 2, 4);
+  await createGroup(page, name, "check-out-worship@example.com", 2, 4);
   await page.getByRole("link", { name: "New check-out for this group" }).click();
   await expect(page.getByLabel("Guest group")).toHaveValue(name);
   await expect(page.getByLabel("Date out")).toHaveValue(day(2));
@@ -132,12 +138,12 @@ test("a check-out made from a group starts with its details and links back", asy
 
 test("too many bad links from one address locks that address out", async ({ page, browser }) => {
   await signIn(page, accounts.admin);
-  await createGroup(page, `Choir ${run}`, `choir-${run}@example.com`, 1, 3);
+  await createGroup(page, "Lockout test choir", "lockout-choir@example.com", 1, 3);
   await page.getByRole("button", { name: "Make a new link to copy" }).click();
   const link = new URL(await page.getByLabel("Portal link").inputValue()).pathname;
 
   const guessing = await browser.newContext({
-    extraHTTPHeaders: { "x-forwarded-for": `198.51.100.${Math.floor(Math.random() * 200) + 1}` },
+    extraHTTPHeaders: { "x-forwarded-for": "198.51.100.10" },
   });
   for (let i = 0; i < 30; i++) {
     const guess = `/portal/${"x".repeat(40)}${i.toString().padStart(3, "0")}`;

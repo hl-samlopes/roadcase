@@ -57,10 +57,11 @@ describe("portal link status", () => {
   });
 
   it("stops at once when revoked or when the group is archived", () => {
-    expect(portalLinkStatus({ revokedAt: new Date() }, group, "2026-10-01")).toBe("revoked");
-    expect(portalLinkStatus(link, { ...group, archivedAt: new Date() }, "2026-10-01")).toBe(
-      "archived",
-    );
+    const revokedAt = new Date("2026-10-02T12:00:00Z");
+    const archivedAt = new Date("2026-10-03T12:00:00Z");
+
+    expect(portalLinkStatus({ revokedAt }, group, "2026-10-01")).toBe("revoked");
+    expect(portalLinkStatus(link, { ...group, archivedAt }, "2026-10-01")).toBe("archived");
   });
 });
 
