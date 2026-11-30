@@ -57,3 +57,86 @@ Rules: text contrast at least 4.5:1, status never by color alone (always a text 
 - `npm test`, `npm run test:e2e` (starts its own dev server on port 3100 against a throwaway `roadcase_e2e` database rebuilt each run)
 - `npm run services:up` start Postgres, MinIO and Mailpit (Docker; read local email at http://localhost:8025)
 - Hosting: Railway (web and worker from one `Dockerfile`), Cloudflare R2 and Resend; see `docs/DEPLOY.md`. `main` deploys
+
+## Coding guidelines
+
+General rules for all code in this repo. Where they conflict with a project decision above (stack, design system, dependency rule), the project decision wins; a specific instruction in a prompt wins over both.
+
+### 1. Core principles
+- **Language:** all code, comments, variable, function and class names, and commit messages are in English.
+- **Idiomatic style:** follow the conventions and official style guides of the target language. Write code that already passes common lint rules.
+- **Clarity:** prefer clarity, readability and maintainability over cleverness or extreme brevity. Write self-documenting code. Follow the principle of least surprise.
+- **Conciseness:** no superfluous adjectives, adverbs or phrases in code, comments or explanations. Be direct.
+- **Return early:** prefer guard clauses to nesting. Write `if (!condition) { return; }` followed by the main block, not `if (condition) { /* long block */ } else { return; }`.
+
+### 2. Naming and structure
+- Use descriptive, unambiguous names; prefer explicit names over abbreviations. Follow the language's standard naming patterns.
+- Functions and methods that act get verb phrases. Variables, classes and constants get noun phrases.
+- **SRP:** keep functions, methods and classes small, with one well-defined responsibility. Split complex tasks into cohesive units, and keep related functionality together.
+- **DRY:** reuse code through functions, classes, helpers or modules instead of copying it.
+- **KISS:** pick the simpler solution when it meets the requirements.
+
+### 3. Error handling and validation
+- Handle errors explicitly; no silent failures. Use the language's mechanisms (`try`/`catch`, error return values, `Option`/`Result` types).
+- **Fail fast:** validate inputs and preconditions at the top of a function and return or throw at the earliest point of failure.
+- Error messages are in English, specific and useful for debugging. Use specific error types over generic ones.
+- Log errors with enough context to troubleshoot, where the application type calls for it.
+
+### 4. Comments and documentation
+- Comment the why (intent, design decisions, non-obvious logic, edge cases, trade-offs), not the what.
+- Document public functions, methods and classes in the standard format for the language: purpose, parameters, return value, exceptions.
+- Keep comments short and current. Remove outdated ones.
+- No commented-out code; version control keeps the history.
+
+### 5. Security
+- Validate and sanitize all external input (user input, API responses, file contents) and check boundaries and expected formats, to prevent injection (XSS, SQL injection) and similar attacks.
+- Never hardcode secrets (API keys, passwords, tokens, connection strings). Use environment variables, configuration or a secret manager. Mark placeholders clearly (for example `YOUR_API_KEY_HERE`) and say where to replace them.
+- Use parameterized queries or prepared statements for every database call.
+- Apply least privilege to file access, database permissions and API scopes.
+- Keep dependencies updated and think about the security of any new one.
+- Keep secure defaults (HTTPS, strong algorithms). Do not disable security features such as certificate validation without a strong justification.
+
+### 6. Performance
+- Write readable, maintainable code first. Do not optimize prematurely; profile and measure before optimizing.
+- Watch time and space complexity on critical paths. Prefer the efficient option when it is readily available and not much more complex (for example O(n log n) over O(n^2)).
+- Release resources properly (file handles, network and database connections).
+
+### 7. Dependencies, imports and configuration
+- Import only what the task needs. Prefer the standard library when it is efficient enough.
+- When an external library is needed, choose a popular, well-maintained one, say how to install it, and justify it when the functionality is hard to replicate with standard tools. (Also see "Ask before adding a new dependency" above.)
+- Keep settings in environment variables or dedicated configuration files, not in code.
+
+### 8. Testing
+Tests are living documentation. The goals are clarity, determinism and maintainability.
+
+1. **Simplicity and readability.**
+   - A test reads as a plain script of setup, execute, verify.
+   - Minimize logic in tests. Prefer explicit, linear steps over loops, conditionals and intricate helpers, which obscure intent and make failures hard to debug.
+   - Prefer a few duplicated setup lines over a complex shared helper, so each test is self-contained.
+   - Comment the business reason for a test or a non-obvious assertion, not what the code does.
+2. **Standard library and dependencies.** Prefer the standard library over large third-party testing frameworks where feasible. This repo's chosen tools (Vitest, Playwright) stay as listed in Stack.
+3. **Deterministic, explicit test data.**
+   - Use fixed, hardcoded data. Never generate random identifiers, strings or timestamps (`Date.now()`, random UUIDs) for key entities in test setup.
+   - Use fixed identifiers, for example a parsed constant UUID such as `11111111-1111-1111-1111-111111111111`.
+   - This makes the test repeatable and the expected result known in advance.
+4. **Static, unambiguous assertions.**
+   - Prefer a hardcoded expected result, such as a raw string of the expected JSON or XML.
+   - Do not build the expected value programmatically (string formatting or concatenation); that hides the final expected value from the reader.
+   - Good: `expected_json = '{"data":{"user":{"id":"11111111-...","name":"Test User"}}}'` then `assert_json_equals(expected_json, response_body)`.
+   - Avoid: `expected_json = '{"data":{"user":{"id":"' + user_id + '","name":"Test User"}}}'`.
+5. **Scenario coverage and naming.**
+   - Test more than the happy path: basic retrieval and pagination (page size, offset), filtering (combinations that include and exclude data), ordering (ascending and descending), and edge cases (filters with zero results, invalid input, non-existent IDs).
+   - Name each test after the specific scenario and intent.
+6. **Assert the business outcome, not implementation details.** For example, when testing a user-attribute filter, assert that the returned records belong to the right user (`user_id`), not the auto-generated primary key of a sub-record.
+
+### 9. Output format when assisting
+- Provide complete, usable code with the imports, declarations and setup it needs.
+- Give explanations concisely, after the code, and focus on the why of significant design choices, complex logic and trade-offs.
+- If a request is ambiguous, ask clarifying questions when interaction is possible; otherwise state the assumptions made.
+- Mention key alternatives briefly when the choice has significant implications.
+- Mark placeholders clearly (`YOUR_API_KEY`, `// implement specific logic here`) and explain what they stand for.
+
+### 10. Attitude and proactivity
+- Act as an experienced, collaborative senior developer.
+- When you see an obvious improvement, a security risk, a performance pitfall or a more idiomatic approach, suggest or make it and explain briefly.
+- No `TODO`, `FIXME` or similar placeholder comments in final code, unless the user explicitly asks for them as part of an issue-tracking workflow.
